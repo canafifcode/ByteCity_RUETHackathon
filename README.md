@@ -76,8 +76,7 @@ instead, set `ANTHROPIC_API_KEY` and `LLM_PROVIDER=claude`.
 
 ## AI tools used
 
-- **Claude Code (Claude Opus 5.5):** generated the project starter before the round,
-  then helped design and write the service, the tests and the replay tool during the round.
+- **Claude Code (Claude Opus 5.5):** helped design and write the service, the tests and the replay tool during the round.
 - **Google Gemini through the Gemini API**, at runtime: translates the desk's
   English rule texts into compiled rules.
 
