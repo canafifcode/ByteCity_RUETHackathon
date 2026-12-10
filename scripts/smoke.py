@@ -15,9 +15,9 @@ BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000").rstrip("/
 # (method, path, body or None, expected status)
 CASES = [
     ("GET", "/health", None, 200),
-    ("GET", "/does-not-exist", None, 404),
-    ("POST", "/items", {"name": "smoke", "price": 1}, 201),
-    ("POST", "/items", {"name": "", "price": 1}, 400),
+    ("POST", "/decide", {"session_id": "smoke-none", "seq": 2, "type": "SESSION_END",
+                         "ts": "2026-12-10T22:30:00+06:00", "received_at": "2026-12-10T22:30:00+06:00"}, 400),
+    ("POST", "/decide", {"seq": 1}, 400),
 ]
 
 

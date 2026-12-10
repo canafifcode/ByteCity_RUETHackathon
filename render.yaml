@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: datathon-api
+    name: night-watch
     runtime: python
     plan: free
     region: singapore
@@ -9,5 +9,7 @@ services:
     healthCheckPath: /health
     autoDeploy: false
     envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
       - key: PYTHON_VERSION
         value: 3.12.8

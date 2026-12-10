@@ -1,85 +1,84 @@
-# <Project name> API
+# Night Watch: real-time fraud rule engine
 
-Implementation of the RUET Datathon preliminary round API specification.
+Our entry for the RUET CSE Fest 2K27 AI Hackathon, Mission 01 (online preliminary).
+The service receives every event of a simulated banking night on `POST /decide`. It
+puts the events back in order, keeps each night's ledger, turns the risk desk's spoken
+English rules into exact rules, and answers each event with a decision.
 
-**Live URL:** https://<your-app>.onrender.com  
-**Health check:** `GET /health` → `200 {"status": "ok"}`  
-**Interactive docs:** `/docs`
-
-## Endpoints
-
-| Method | Path | Description | Success | Errors |
-|---|---|---|---|---|
-| GET | /health | Liveness check | 200 | – |
-| <!-- fill from spec --> | | | | |
+**Base URL:** `https://<your-service>.onrender.com`
+**Endpoints:** `GET /health` returns `{"status":"ok"}`. `POST /decide` takes one event and returns one response.
 
 ## Tech stack
 
-- **Language:** Python 3.12
-- **Framework:** FastAPI + Uvicorn (ASGI)
-- **Validation:** Pydantic v2 (strict mode)
-- **Storage:** In-memory, thread-safe <!-- or: PostgreSQL / SQLite / ... -->
-- **Hosting:** Render (free web service, Singapore region) <!-- or Vercel -->
-- **Tests:** pytest + FastAPI TestClient
+- Python 3.12, FastAPI and Uvicorn (one worker, asyncio)
+- State is kept in memory, per `session_id`
+- Rule compiler: Claude Opus 5.5 via the Anthropic Python SDK (`anthropic`)
+- Hosting: Render free web service (Singapore), kept awake by an external pinger
+- Tests: pytest and httpx (ASGI transport)
 
-## Project layout
+## How it works
 
-```
-app/
-  main.py          app setup, /health, router registration
-  errors.py        single place that builds every error response
-  validation.py    strict models and input helpers
-  store.py         in-memory data store
-  routers/         one file per resource
-tests/             pytest suite
-scripts/smoke.py   runs test cases against a live URL with latency
-```
+| File | What it does |
+|---|---|
+| [app/main.py](app/main.py) | HTTP layer: parses JSON, runs validation, routes each event to its night |
+| [app/validate.py](app/validate.py) | Request schema checks; returns error codes `MALFORMED_JSON`, `MISSING_FIELD`, `INVALID_FIELD`, `UNKNOWN_TYPE`, `UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT` |
+| [app/night.py](app/night.py) | One night: ordering, duplicates, stale events, ledger, holds, freezes, verdicts, and the 7-step decision pipeline |
+| [app/features.py](app/features.py) | Every built-in fact and feature from the keyword table, computed from the night's history |
+| [app/rules.py](app/rules.py) | Evaluates compiled conditions with the spec's strict types and missing-value rules |
+| [app/compiler.py](app/compiler.py) | Compiles each English rule text into the JSON rule language using Claude |
 
-## Setup (local)
+**Ordering.** Each night has one runner task that applies events strictly in `seq` order.
+A request waits until its own seq's turn comes. If the next seq is missing while later
+events wait, the runner gives the slot up after `gap_timeout_ms`. A late copy of a
+given-up event gets `409 STALE_SEQ`. A duplicate gets the first response again. A
+different payload for a seq we already have gets `409 PAYLOAD_MISMATCH`. Duplicates are
+compared on everything except `received_at`, which only describes delivery. Because
+events are applied one at a time, a rush of requests on one account can't overdraw it.
+
+**Rules.** Each enabled rule's text goes to Claude. The prompt contains the rule language,
+the desk's conventions (Rule Language §1.7) and the full keyword table. Claude returns a
+compiled rule, which is checked for shape before use. Results are cached by exact text,
+and all rules in a ruleset compile in parallel. Compiling starts as soon as a
+`RULES_UPDATE` arrives, even out of order. If a ruleset can't be compiled within the
+time budget, we return `422 COMPILATION_FAILED` and the previous ruleset stays in force.
+Evaluation is fully deterministic, so the model only translates the English and never
+makes decisions.
+
+**Decisions.** Matched rules are evaluated in (priority, id) order, and a matching stop
+rule ends evaluation. The final decision is the most severe one among the matched rules
+(DECLINE > HOLD > APPROVE). The reason codes are the matched rules' reasons, in order,
+without duplicates. With no match, the ruleset's default applies. Then come hold
+capacity (per Dhaka clock hour), freeze, and the money effect, as in Problem Statement §10.2.
+
+## Setup
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt
-uvicorn app.main:app --reload --port 8000
+# put ANTHROPIC_API_KEY=... in .env (gitignored), or set it in the environment
+uvicorn app.main:app --port 8000
 ```
-
-Run tests:
 
 ```bash
-pytest -q
-python scripts/smoke.py http://127.0.0.1:8000
+pytest -q                                                       # unit + Night 0 tests (no API calls)
+python scripts/replay.py tests/nights/night0.json http://127.0.0.1:8000
+python scripts/compile_check.py                                 # compiler accuracy and latency (uses the API)
 ```
 
-## Deployment
-
-See [DEPLOY.md](DEPLOY.md). Start command:
-
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
-```
-
-## Error format
-
-All errors return JSON:
-
-```json
-{ "error": { "code": "VALIDATION_ERROR", "message": "..." } }
-```
-<!-- replace with the spec's exact format -->
-
-## Design notes / assumptions
-
-- <!-- e.g. rounding rule, id format, how ties/edge cases are handled -->
+Deploy settings are in [render.yaml](render.yaml). Set `ANTHROPIC_API_KEY` in the Render
+dashboard. Optional settings: `CLAUDE_MODEL` (default `claude-opus-5-5`),
+`CLAUDE_EFFORT` (default `low`), `CLAUDE_FAST` (`1` turns on fast mode) and
+`COMPILE_BUDGET_S` (default `6.8`).
 
 ## AI tools used
 
-- **Claude (Anthropic)**: generated the initial project starter (error handling,
-  validation helpers, deployment config) before the round, and <!-- describe how
-  you used it during the round, e.g. reviewing edge cases, writing tests -->.
-- <!-- any other tools, e.g. GitHub Copilot, ChatGPT -->
+- **Claude Code (Claude Opus 5.5):** generated the project starter before the round,
+  then helped design and write the service, the tests and the replay tool during the round.
+- **Claude Opus 5.5 through the Anthropic API**, at runtime: translates the desk's
+  English rule texts into compiled rules.
 
-All code was reviewed, tested and understood by the team.
+Every team member reviewed the code and can explain it.
 
 ## Team
 

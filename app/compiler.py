@@ -14,6 +14,20 @@ from .rules import check_compiled
 
 log = logging.getLogger("compiler")
 
+
+def _load_dotenv(path: str = ".env") -> None:
+    """Read KEY=VALUE lines from .env (gitignored) without overriding real env vars."""
+    if not os.path.exists(path):
+        return
+    for line in open(path, encoding="utf-8"):
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
+
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("CLAUDE_EFFORT", "low")
 FAST = os.environ.get("CLAUDE_FAST", "1") == "1"
