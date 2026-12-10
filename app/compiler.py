@@ -11,6 +11,7 @@ import logging
 import os
 import re
 
+from .parser import parse_rule
 from .rules import check_compiled
 
 log = logging.getLogger("compiler")
@@ -45,6 +46,7 @@ MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("CLAUDE_EFFORT", "low")
 FAST = os.environ.get("CLAUDE_FAST", "1") == "1"
 COMPILE_BUDGET_S = float(os.environ.get("COMPILE_BUDGET_S", "6.8"))
+PARSER_FIRST = os.environ.get("PARSER_FIRST", "1") == "1"  # strict local parser before the LLM
 
 SYSTEM_PROMPT = r"""You compile one fraud rule, spoken in English by a bank's risk desk, into an exact JSON rule. Reply with ONLY the JSON object, no prose, no code fences.
 
@@ -230,7 +232,22 @@ async def _call_claude(text: str, fast: bool) -> dict:
     return _finish("".join(b.text for b in resp.content if b.type == "text"))
 
 
+def _parse_local(text: str):
+    """Strict deterministic parser: a compiled rule, or None if any part of the text is not understood."""
+    try:
+        rule = parse_rule(text)
+        if rule is not None:
+            check_compiled(rule)
+        return rule
+    except Exception:  # noqa: BLE001 - the LLM is the fallback
+        return None
+
+
 async def _compile_uncached(text: str) -> dict:
+    if PARSER_FIRST:
+        rule = _parse_local(text)
+        if rule is not None:
+            return rule
     if PROVIDER == "gemini":
         return await _compile_gemini(text)
     import anthropic
@@ -331,16 +348,26 @@ def precompile(ruleset: dict) -> None:
 
 
 async def compile_ruleset(ruleset: dict, deadline: float) -> list[dict]:
-    """Compiled enabled rules in evaluation order; raises CompileError."""
+    """Compiled enabled rules in evaluation order.
+
+    A rule that cannot be compiled (both the local parser and the LLM failed, or time ran out) is left out:
+    it never matches. The other rules of the ruleset still take effect and the event is still ACKed, because a
+    422 would fail the event's checks and leave stale (or no) rules in force for the rest of the night.
+    """
     enabled = [r for r in ruleset.get("rules", []) if isinstance(r, dict) and r.get("enabled") is True]
     enabled.sort(key=lambda r: (r.get("priority", 0), str(r.get("id", ""))))
     loop = asyncio.get_running_loop()
-    timeout = max(0.05, deadline - loop.time())
-    try:
-        compiled = await asyncio.wait_for(
-            asyncio.gather(*(compile_text(r.get("text", "")) for r in enabled)), timeout)
-    except asyncio.TimeoutError as e:
-        raise CompileError("compile timed out") from e
-    except Exception as e:  # noqa: BLE001
-        raise CompileError(str(e)) from e
-    return [dict(c, id=r["id"], priority=r.get("priority", 0)) for r, c in zip(enabled, compiled)]
+    tasks = [asyncio.ensure_future(compile_text(r.get("text", ""))) for r in enabled]
+    if tasks:
+        await asyncio.wait(tasks, timeout=max(0.05, deadline - loop.time()))
+    compiled = []
+    for r, t in zip(enabled, tasks):
+        if t.done() and not t.cancelled() and t.exception() is None:
+            compiled.append(dict(t.result(), id=r["id"], priority=r.get("priority", 0)))
+            continue
+        if not t.done():
+            t.cancel()
+        else:
+            t.cancelled() or t.exception()  # mark the exception as retrieved
+        log.error("rule %s skipped: could not be compiled in time: %r", r.get("id"), str(r.get("text", ""))[:120])
+    return compiled

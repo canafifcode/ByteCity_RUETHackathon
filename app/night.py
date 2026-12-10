@@ -131,8 +131,11 @@ class Night:
                     except asyncio.TimeoutError:
                         pass
                 if self.next_seq not in self.pending:
-                    self.skipped.add(self.next_seq)
-                    self.next_seq += 1
+                    # Give up every missing seq below the earliest waiting event at once: waiting
+                    # gap_s per missing seq could exceed the 8 s HTTP timeout of the waiting request.
+                    lowest = min(self.pending)
+                    self.skipped.update(range(self.next_seq, lowest))
+                    self.next_seq = lowest
         finally:
             self.running = False
             if self.pending:  # something arrived as we were exiting

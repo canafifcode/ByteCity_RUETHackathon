@@ -261,20 +261,42 @@ def test_leaf_semantics():
     assert leaf("gt", 2**40, 2**39) is True
 
 
-def test_compile_failure_is_422_and_keeps_previous_rules(monkeypatch):
+def test_unreadable_rule_is_skipped_but_event_is_acked(monkeypatch):
+    """A rule nobody can compile never matches; the update is still ACKed and the other rules take effect."""
+    real = compiler._compile_uncached
+
+    async def flaky(text):
+        if text == "unseen text":
+            raise compiler.CompileError("nope")
+        return await real(text)
+    monkeypatch.setattr(compiler, "_compile_uncached", flaky)
+
+    async def go():
+        async with client() as c:
+            await post(c, start("C", [BIG]))
+            upd = simple("C", 2, 1, "RULES_UPDATE", rules={"version": "R2", "default": {"decision": "APPROVE", "reason": "NONE"},
+                                                          "rules": [{"id": "Z", "priority": 1, "enabled": True, "text": "unseen text"},
+                                                                    rule("R-NEW", "new rule text", {"when": {"fact": "event.amount", "op": "gte", "value": 100}, "decision": "DECLINE", "reason": "NONE", "freeze": False, "stop": False})]})
+            first = await post(c, upd)
+            assert first[0] == 200 and first[1]["decision"] == "ACK"
+            assert await post(c, upd) == first                    # duplicate gets the same answer
+            s, b = await post(c, transfer("C", 3, 2, 60000))
+            assert b["matched_rules"] == ["R-NEW"]               # R-BIG is gone, R-NEW works, Z never matches
+    run(go())
+
+
+def test_ruleset_with_only_unreadable_rules_falls_back_to_default(monkeypatch):
     async def boom(text):
         raise compiler.CompileError("nope")
     monkeypatch.setattr(compiler, "_compile_uncached", boom)
 
     async def go():
         async with client() as c:
-            await post(c, start("C", [BIG]))
-            upd = simple("C", 2, 1, "RULES_UPDATE", rules={"version": "R2", "default": {"decision": "APPROVE", "reason": "NONE"},
-                                                          "rules": [{"id": "Z", "priority": 1, "enabled": True, "text": "unseen text"}]})
-            assert await post(c, upd) == (422, {"error": "COMPILATION_FAILED"})
-            assert await post(c, upd) == (422, {"error": "COMPILATION_FAILED"})
-            s, b = await post(c, transfer("C", 3, 2, 60000))
-            assert b["matched_rules"] == ["R-BIG"]
+            s, b = await post(c, start("D", [{"id": "Z", "priority": 1, "enabled": True, "text": "never seen"}],
+                                       default={"decision": "HOLD", "reason": "NONE"}))
+            assert s == 200 and b["decision"] == "ACK"
+            s, b = await post(c, transfer("D", 2, 2, 100))
+            assert b["decision"] == "HOLD" and b["matched_rules"] == []
     run(go())
 
 
@@ -285,3 +307,21 @@ def test_health_and_unknown_route():
             assert r.status_code == 200 and r.json() == {"status": "ok"}
             assert (await c.get("/nope")).status_code == 404
     run(go())
+
+
+def test_many_consecutive_missing_seqs_give_up_together():
+    """Five lost events must cost one gap timeout (not five), or the waiting request would hit the 8 s limit."""
+    import time
+
+    async def go():
+        async with client() as c:
+            await post(c, start("SG", [rule("R1", "ok", {"when": {"any": []}, "decision": "APPROVE", "reason": "NONE",
+                                                          "freeze": False, "stop": False})]))
+            t0 = time.monotonic()
+            status, body = await post(c, transfer("SG", 7, 10, 10))      # seqs 2..6 never arrive
+            waited = time.monotonic() - t0
+            late = await post(c, transfer("SG", 4, 5, 10))               # a late copy of a given-up seq
+            return status, waited, late
+    status, waited, late = run(go())
+    assert status == 200 and waited < 0.9          # gap_timeout_ms is 300 in these tests
+    assert late == (409, {"error": "STALE_SEQ"})
