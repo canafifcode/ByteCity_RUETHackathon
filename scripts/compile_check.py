@@ -19,7 +19,8 @@ from app import compiler  # noqa: E402
 
 if "--models" in sys.argv:
     from google import genai
-    for m in genai.Client(api_key=compiler._GEMINI_KEY).models.list():
+    _gc = genai.Client(api_key=compiler._GEMINI_KEY)
+    for m in _gc.models.list():
         if "gemini" in m.name:
             print(m.name)
     sys.exit(0)
@@ -74,7 +75,10 @@ def norm(r: dict) -> str:
 async def main():
     ok = 0
     times = []
-    for text, want in CASES:
+    gap = float(next((a.split('=')[1] for a in sys.argv if a.startswith('--gap=')), 0))
+    for i, (text, want) in enumerate(CASES):
+        if i and gap:
+            await asyncio.sleep(gap)  # stay under a free-tier requests-per-minute quota
         compiler._cache.pop(text, None)
         t0 = time.perf_counter()
         try:

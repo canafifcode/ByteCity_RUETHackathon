@@ -12,7 +12,7 @@ English rules into exact rules, and answers each event with a decision.
 
 - Python 3.12, FastAPI and Uvicorn (one worker, asyncio)
 - State is kept in memory, per `session_id`
-- Rule compiler: Google Gemini (`gemini-3.8-flash`) via the `google-genai` SDK; Claude via
+- Rule compiler: Google Gemini (`gemini-3.5-flash-lite` first, with fallbacks) via the `google-genai` SDK; Claude via
   the Anthropic SDK is supported as an alternative
 - Hosting: Render free web service (Singapore), kept awake by an external pinger
 - Tests: pytest and httpx (ASGI transport)
@@ -68,8 +68,9 @@ python scripts/compile_check.py                                 # compiler accur
 ```
 
 Deploy settings are in [render.yaml](render.yaml). Set `GEMINI_API_KEY` in the Render
-dashboard. Optional settings: `GEMINI_MODEL` (default `gemini-3.8-flash`),
-`GEMINI_THINKING` (default `LOW`), `COMPILE_BUDGET_S` (default `6.8`). To use Claude
+dashboard. Optional settings: `GEMINI_MODELS` (comma-separated fallback chain, default
+`gemini-3.5-flash-lite,gemini-2.5-flash,gemini-3.8-flash,...`; a model that is rate limited
+or overloaded is skipped for a while), `GEMINI_THINKING` (default `LOW`), `COMPILE_BUDGET_S` (default `6.8`). To use Claude
 instead, set `ANTHROPIC_API_KEY` and `LLM_PROVIDER=claude`.
 
 ## AI tools used

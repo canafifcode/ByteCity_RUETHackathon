@@ -32,7 +32,14 @@ _load_dotenv()
 # Provider: LLM_PROVIDER=gemini|claude, else whichever API key is present (Gemini first).
 _GEMINI_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 PROVIDER = os.environ.get("LLM_PROVIDER") or ("gemini" if _GEMINI_KEY else "claude")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+# Fallback chain: each model has its own free-tier requests-per-minute quota, and any
+# one of them may be overloaded (503). A model that fails that way is skipped for a while.
+GEMINI_MODELS = [m.strip() for m in os.environ.get(
+    "GEMINI_MODELS",
+    "gemini-3.5-flash-lite,gemini-2.5-flash,gemini-3.8-flash,gemini-3.7-flash,"
+    "gemini-3.6-flash,gemini-3.5-flash,gemini-3.1-flash-lite").split(",") if m.strip()]
+GEMINI_MODEL = GEMINI_MODELS[0]
+GEMINI_CALL_S = float(os.environ.get("GEMINI_CALL_S", "4"))  # per-attempt limit
 GEMINI_THINKING = os.environ.get("GEMINI_THINKING", "LOW")  # MINIMAL/LOW/MEDIUM/HIGH; "" to omit
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("CLAUDE_EFFORT", "low")
@@ -165,7 +172,9 @@ def _get_gemini():
         from google import genai
         from google.genai import types
         _gclient = genai.Client(api_key=_GEMINI_KEY,
-                                http_options=types.HttpOptions(timeout=int(COMPILE_BUDGET_S * 1000)))
+                                http_options=types.HttpOptions(
+                                    timeout=10_000,  # API minimum; our budget is enforced by wait_for
+                                    retry_options=types.HttpRetryOptions(attempts=1)))  # we fall back ourselves)
     return _gclient
 
 
@@ -182,14 +191,14 @@ def _user_msg(text: str) -> str:
     return f"Text: {json.dumps(text, ensure_ascii=False)}\nOutput:"
 
 
-async def _call_gemini(text: str, thinking: str) -> dict:
+async def _call_gemini(text: str, thinking: str, model: str | None = None) -> dict:
     from google.genai import types
     cfg = dict(system_instruction=SYSTEM_PROMPT, temperature=0,
                response_mime_type="application/json", max_output_tokens=8000)
     if thinking:
         cfg["thinking_config"] = types.ThinkingConfig(thinking_level=thinking)
     resp = await _get_gemini().aio.models.generate_content(
-        model=GEMINI_MODEL, contents=_user_msg(text), config=types.GenerateContentConfig(**cfg))
+        model=model or GEMINI_MODEL, contents=_user_msg(text), config=types.GenerateContentConfig(**cfg))
     if not resp.text:
         raise CompileError("empty reply")
     return _finish(resp.text)
@@ -240,19 +249,51 @@ async def _compile_uncached(text: str) -> dict:
     raise CompileError(f"could not compile: {last!r}")
 
 
+_cooldown: dict[str, float] = {}   # model -> loop time until which it is skipped
+_no_thinking: set[str] = set()      # models that reject thinking_level
+
+
 async def _compile_gemini(text: str) -> dict:
+    """Try models in order; skip ones that are rate limited, overloaded or gone.
+
+    The caller's deadline (asyncio.wait_for) bounds the whole loop.
+    """
     from google.genai import errors
+    loop = asyncio.get_running_loop()
     last = None
-    thinking = GEMINI_THINKING
-    for _ in range(2):
-        try:
-            return await _call_gemini(text, thinking)
-        except errors.ClientError as e:
-            last = e
-            if e.code == 400:
-                thinking = ""  # model may not accept thinking_level: retry without it
-        except (CompileError, ValueError, json.JSONDecodeError, errors.APIError) as e:
-            last = e
+    bad_output = 0
+    for _ in range(3):  # passes over the chain, in case every model was cooling down
+        for model in GEMINI_MODELS:
+            if _cooldown.get(model, 0) > loop.time():
+                continue
+            thinking = "" if model in _no_thinking else GEMINI_THINKING
+            try:
+                return await asyncio.wait_for(_call_gemini(text, thinking, model), GEMINI_CALL_S)
+            except asyncio.TimeoutError as e:  # slow model: move on to the next one
+                last = e
+                _cooldown[model] = loop.time() + 10
+            except errors.APIError as e:
+                last = e
+                code = getattr(e, "code", 0)
+                if code == 400 and thinking and "thinking" in str(e).lower():
+                    _no_thinking.add(model)
+                    try:
+                        return await _call_gemini(text, "", model)
+                    except (CompileError, ValueError, errors.APIError) as e2:
+                        last = e2
+                        continue
+                if code == 429:
+                    _cooldown[model] = loop.time() + 20
+                elif code in (404, 400, 403):
+                    _cooldown[model] = loop.time() + 3600
+                else:  # 5xx: overloaded
+                    _cooldown[model] = loop.time() + 10
+            except (CompileError, ValueError) as e:  # bad JSON or bad rule shape
+                last = e
+                bad_output += 1
+                if bad_output >= 3:
+                    raise CompileError(f"could not compile: {last!r}") from e
+        await asyncio.sleep(0.5)
     raise CompileError(f"could not compile: {last!r}")
 
 
