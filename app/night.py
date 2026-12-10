@@ -70,6 +70,7 @@ class Night:
     running: bool = False
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     started: bool = False
+    rules_gen: int = 0                                  # bumps on every ruleset install
 
     # ---------------------------------------------------------------- ordering
 
@@ -163,10 +164,19 @@ class Night:
         self.events_by_seq[ev["seq"]] = ev
         return result
 
+    def _late_rule(self, gen: int, rule: dict) -> None:
+        """A rule of the current ruleset that compiled after its deadline joins it now."""
+        if gen != self.rules_gen or any(r["id"] == rule["id"] for r in self.rules):
+            return  # a newer ruleset replaced this one, or it is already there
+        self.rules = sorted(self.rules + [rule], key=lambda r: (r.get("priority", 0), str(r.get("id", ""))))
+
     async def _install(self, ruleset: dict, arrived: float) -> bool:
         deadline = arrived + compiler.COMPILE_BUDGET_S
+        self.rules_gen += 1
+        gen = self.rules_gen
         try:
-            compiled = await compiler.compile_ruleset(ruleset, deadline)
+            compiled = await compiler.compile_ruleset(
+                ruleset, deadline, on_late=lambda rule: self._late_rule(gen, rule))
         except compiler.CompileError:
             return False
         self.rules = compiled
