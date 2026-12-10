@@ -36,13 +36,23 @@ FAIL_WINDOWS = {20, 30, 45, 60}
 
 def _out_count(m, q=None):
     w = int(m.group("w"))
-    name = "f.out_cnt_60m" if w == 60 else f"f.out_count_{w}m"
+    if w == 60:
+        name = "f.out_cnt_60m"
+    elif w in OUT_WINDOWS:
+        name = f"f.out_count_{w}m"
+    else:
+        name = f"undefined.out_count_{w}m"      # window not in the keyword table: reads as missing
     return _leaf(name, _op(m), int(m.group("n")))
 
 
 def _failed(m, q=None):
     w = int(m.group("w"))
-    name = "f.failed_25m" if w == 25 else f"f.failed_logins_{w}m"
+    if w == 25:
+        name = "f.failed_25m"
+    elif w in FAIL_WINDOWS:
+        name = f"f.failed_logins_{w}m"
+    else:
+        name = f"undefined.failed_logins_{w}m"  # window not in the keyword table: reads as missing
     return _leaf(name, _op(m), int(m.group("n")))
 
 

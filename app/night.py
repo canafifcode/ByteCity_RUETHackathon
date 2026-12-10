@@ -268,9 +268,11 @@ class Night:
 
         if matched:
             decision = max((r["decision"] for r in matched), key=SEVERITY.__getitem__)
+            # Organizers' clarification: reason_codes come only from matched rules whose decision is the
+            # winning decision, in evaluation order, without repeats.
             reasons = []
             for r in matched:
-                if r["reason"] != "NONE" and r["reason"] not in reasons:
+                if r["decision"] == decision and r["reason"] != "NONE" and r["reason"] not in reasons:
                     reasons.append(r["reason"])
             reasons = reasons or ["NONE"]
         else:

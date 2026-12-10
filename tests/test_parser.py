@@ -36,3 +36,12 @@ def test_compile_text_uses_parser_without_llm(monkeypatch):
     rule = asyncio.run(compiler.compile_text(text))
     assert rule["when"] == {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 30}
     assert rule["decision"] == "HOLD"
+
+
+def test_windows_missing_from_the_table_become_undefined_facts():
+    t = ("Decline it as an account takeover and don't check any further rules when the customer has failed to log in "
+         "3 or more times in the 50 minutes before this event.")
+    assert parse_rule(t)["when"] == {"fact": "undefined.failed_logins_50m", "op": "gte", "value": 3}
+    t = ("Hold it for the analysts as mule activity and keep checking the rest if the account has already sent "
+         "at least 2 outgoing payments (transfers, MFS cash-outs, card payments or bill payments) in the 45 minutes before this one.")
+    assert parse_rule(t)["when"] == {"fact": "undefined.out_count_45m", "op": "gte", "value": 2}

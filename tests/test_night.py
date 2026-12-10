@@ -325,3 +325,20 @@ def test_many_consecutive_missing_seqs_give_up_together():
     status, waited, late = run(go())
     assert status == 200 and waited < 0.9          # gap_timeout_ms is 300 in these tests
     assert late == (409, {"error": "STALE_SEQ"})
+
+
+def test_reason_codes_come_only_from_rules_with_the_winning_decision():
+    """Organizers: the strictest decision wins, and reason_codes list only the reasons of matched rules with that decision."""
+    r_hold = rule("RH", "hold ato", {"when": {"all": []}, "decision": "HOLD", "reason": "ACCOUNT_TAKEOVER", "freeze": False, "stop": False}, priority=10)
+    r_dec = rule("RD", "decline mule", {"when": {"all": []}, "decision": "DECLINE", "reason": "MULE_ACTIVITY", "freeze": False, "stop": False}, priority=20)
+    r_dec2 = rule("RE", "decline scam", {"when": {"all": []}, "decision": "DECLINE", "reason": "SOCIAL_ENGINEERING_SCAM", "freeze": False, "stop": False}, priority=30)
+    r_hold2 = rule("RA", "approve none", {"when": {"all": []}, "decision": "APPROVE", "reason": "NONE", "freeze": False, "stop": False}, priority=40)
+
+    async def go():
+        async with client() as c:
+            await post(c, start("RC", [r_hold, r_dec, r_dec2, r_hold2]))
+            return await post(c, transfer("RC", 2, 1, 100))
+    status, body = run(go())
+    assert body["decision"] == "DECLINE"
+    assert body["reason_codes"] == ["MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM"]   # not ACCOUNT_TAKEOVER (a HOLD)
+    assert body["matched_rules"] == ["RH", "RD", "RE", "RA"]                       # every matched rule is still listed

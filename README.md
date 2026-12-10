@@ -47,8 +47,8 @@ makes decisions.
 
 **Decisions.** Matched rules are evaluated in (priority, id) order, and a matching stop
 rule ends evaluation. The final decision is the most severe one among the matched rules
-(DECLINE > HOLD > APPROVE). The reason codes are the matched rules' reasons, in order,
-without duplicates. With no match, the ruleset's default applies. Then come hold
+(DECLINE > HOLD > APPROVE), as confirmed by the organizers. The reason codes are the reasons of
+only those matched rules whose decision is the winning one, in order, without duplicates. With no match, the ruleset's default applies. Then come hold
 capacity (per Dhaka clock hour), freeze, and the money effect, as in Problem Statement §10.2.
 
 ## Setup
