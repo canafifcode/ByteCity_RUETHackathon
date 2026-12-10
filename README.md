@@ -26,7 +26,8 @@ English rules into exact rules, and answers each event with a decision.
 | [app/night.py](app/night.py) | One night: ordering, duplicates, stale events, ledger, holds, freezes, verdicts, and the 7-step decision pipeline |
 | [app/features.py](app/features.py) | Every built-in fact and feature from the keyword table, computed from the night's history |
 | [app/rules.py](app/rules.py) | Evaluates compiled conditions with the spec's strict types and missing-value rules |
-| [app/compiler.py](app/compiler.py) | Compiles each English rule text into the JSON rule language using an LLM (Gemini) |
+| [app/parser.py](app/parser.py) | Strict local parser for the desk's rule wording; declines anything it does not fully understand |
+| [app/compiler.py](app/compiler.py) | Compiles each English rule text into the JSON rule language: cache, local parser, then an LLM (Gemini) |
 
 **Ordering.** Each night has one runner task that applies events strictly in `seq` order.
 A request waits until its own seq's turn comes. If the next seq is missing while later
@@ -36,14 +37,14 @@ different payload for a seq we already have gets `409 PAYLOAD_MISMATCH`. Duplica
 compared on everything except `received_at`, which only describes delivery. Because
 events are applied one at a time, a rush of requests on one account can't overdraw it.
 
-**Rules.** Each enabled rule's text goes to the LLM. The prompt contains the rule language,
-the desk's conventions (Rule Language §1.7) and the full keyword table. The model returns a
-compiled rule, which is checked for shape before use. Results are cached by exact text,
-and all rules in a ruleset compile in parallel. Compiling starts as soon as a
-`RULES_UPDATE` arrives, even out of order. If a ruleset can't be compiled within the
-time budget, we return `422 COMPILATION_FAILED` and the previous ruleset stays in force.
-Evaluation is fully deterministic, so the model only translates the English and never
-makes decisions.
+**Rules.** Each enabled rule's text is first read by a strict local parser (`app/parser.py`) that
+understands the desk's published wording conventions. If it does not fully understand a text, the text goes
+to an LLM (Gemini, with several models and keys as fallbacks). The prompt contains the rule language, the
+desk's conventions (Rule Language §1.7) and the full keyword table, and the answer is shape-checked before
+use. Results are cached by exact text, and all rules in a ruleset compile in parallel. Compiling starts as
+soon as a `RULES_UPDATE` arrives, even out of order. A rule that cannot be compiled in time is left out
+(it never matches) and keeps compiling in the background, joining the night when ready; the event is still
+ACKed. Evaluation is fully deterministic, so the model only translates the English and never makes decisions.
 
 **Decisions.** Matched rules are evaluated in (priority, id) order, and a matching stop
 rule ends evaluation. The final decision is the most severe one among the matched rules

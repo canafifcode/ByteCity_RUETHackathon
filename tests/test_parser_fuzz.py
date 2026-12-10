@@ -18,6 +18,15 @@ LEAVES = [
     ("the customer is elderly", {"fact": "event.customer.segment", "op": "eq", "value": "ELDERLY"}),
     ('the memo contains any of these, ignoring case: "Cash", "ঋণ"', {"fact": "event.memo", "op": "contains_any", "value": ["Cash", "ঋণ"]}),
     ("the payee has been confirmed as a fraudster", {"fact": "counterparty.confirmed_fraud", "op": "eq", "value": True}),
+    ("the number of different accounts that sent transfers to this same payee account in the 15 minutes before this event, this transfer included, is 3 or more",
+     {"fact": "f.senders_15m", "op": "gte", "value": 3}),
+    ("the same card has made 3 or more card payments of 100 Taka or less in the 10 minutes before this one", {"fact": "f.small_card_10m", "op": "gte", "value": 3}),
+    ("the customer made 2 or more MFS cash-outs in the 60 minutes before this one", {"fact": "f.cash_count_60m", "op": "gte", "value": 2}),
+    ("the hour on a Dhaka clock is one of 0, 1, 2 or 3", {"fact": "txn.hour", "op": "in", "value": [0, 1, 2, 3]}),
+    ('the merchant\'s country is one of these: "BD", "IN"', {"fact": "event.merchant.country", "op": "in", "value": ["BD", "IN"]}),
+    ('the method of the customer\'s latest password reset is something other than "SMS_OTP"', {"fact": "f.last_reset_method", "op": "neq", "value": "SMS_OTP"}),
+    ("the customer's last activity before tonight was 365 days ago or more", {"fact": "event.customer.last_active_days", "op": "gte", "value": 365}),
+    ("the customer's latest password reset was 20 minutes ago or less", {"fact": "f.mins_since_reset", "op": "lte", "value": 20}),
 ]
 OUTCOMES = [
     ("decline it as an account takeover, freeze the account, and don't check any further rules", ("DECLINE", "ACCOUNT_TAKEOVER", True, True)),
@@ -67,8 +76,16 @@ def ev(cond, assign):
     return assign[json.dumps(cond, sort_keys=True)]
 
 
+def leaves_of(c):
+    if "all" in c or "any" in c:
+        return set().union(*[leaves_of(x) for x in c.get("all", c.get("any"))]) if c.get("all", c.get("any")) else set()
+    if "not" in c:
+        return leaves_of(c["not"])
+    return {json.dumps(c, sort_keys=True)}
+
+
 def equivalent(c1, c2):
-    keys = sorted({json.dumps(l[1], sort_keys=True) for l in LEAVES})
+    keys = sorted(leaves_of(c1) | leaves_of(c2))
     for bits in itertools.product([False, True], repeat=len(keys)):
         a = dict(zip(keys, bits))
         if ev(c1, a) != ev(c2, a):
@@ -84,7 +101,7 @@ def sentence(rng, cond_text, outcome):
 def test_random_trees_are_never_misparsed():
     rng = random.Random(7)
     parsed = declined = 0
-    for _ in range(700):
+    for _ in range(4000):
         t = tree(rng, 3)
         out_text, (dec, reason, freeze, stop) = rng.choice(OUTCOMES)
         text = sentence(rng, render(t), out_text)
@@ -96,12 +113,12 @@ def test_random_trees_are_never_misparsed():
         assert (got["decision"], got["reason"], got["freeze"], got["stop"]) == (dec, reason, freeze, stop), text
         assert equivalent(got["when"], to_cond(t)), (text, got["when"])
     print(f"parsed {parsed}, declined to LLM {declined}")
-    assert parsed > 400
+    assert parsed > 2000
 
 
 def test_flat_lists_and_things_markers():
     rng = random.Random(11)
-    for _ in range(200):
+    for _ in range(600):
         idx = rng.sample(range(len(LEAVES)), rng.randint(2, 4))
         items = [LEAVES[i][0] for i in idx]
         style = rng.choice(["and", "things", "allof"])
