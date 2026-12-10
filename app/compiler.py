@@ -1,6 +1,7 @@
 """Turn the desk's spoken English rules into compiled rules (Rule Language §1).
 
-Each enabled rule text is compiled by Claude into the JSON rule language, then
+Each enabled rule text is compiled by an LLM (Gemini or Claude, whichever key is
+set) into the JSON rule language, then
 shape-checked. Results are cached by exact text, and concurrent requests for
 the same text share one call. Rulesets are compiled with all rules in parallel.
 """
@@ -28,6 +29,11 @@ def _load_dotenv(path: str = ".env") -> None:
 
 _load_dotenv()
 
+# Provider: LLM_PROVIDER=gemini|claude, else whichever API key is present (Gemini first).
+_GEMINI_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+PROVIDER = os.environ.get("LLM_PROVIDER") or ("gemini" if _GEMINI_KEY else "claude")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+GEMINI_THINKING = os.environ.get("GEMINI_THINKING", "LOW")  # MINIMAL/LOW/MEDIUM/HIGH; "" to omit
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("CLAUDE_EFFORT", "low")
 FAST = os.environ.get("CLAUDE_FAST", "1") == "1"
@@ -138,6 +144,7 @@ _SEED = {
 _cache: dict[str, dict] = dict(_SEED)
 _inflight: dict[str, asyncio.Future] = {}
 _client = None
+_gclient = None
 
 
 class CompileError(Exception):
@@ -150,6 +157,42 @@ def _get_client():
         import anthropic
         _client = anthropic.AsyncAnthropic(max_retries=1, timeout=COMPILE_BUDGET_S)
     return _client
+
+
+def _get_gemini():
+    global _gclient
+    if _gclient is None:
+        from google import genai
+        from google.genai import types
+        _gclient = genai.Client(api_key=_GEMINI_KEY,
+                                http_options=types.HttpOptions(timeout=int(COMPILE_BUDGET_S * 1000)))
+    return _gclient
+
+
+def _finish(reply: str) -> dict:
+    rule = _extract_json(reply)
+    rule.setdefault("freeze", False)
+    if rule.get("decision") != "DECLINE":
+        rule["freeze"] = False
+    check_compiled(rule)
+    return rule
+
+
+def _user_msg(text: str) -> str:
+    return f"Text: {json.dumps(text, ensure_ascii=False)}\nOutput:"
+
+
+async def _call_gemini(text: str, thinking: str) -> dict:
+    from google.genai import types
+    cfg = dict(system_instruction=SYSTEM_PROMPT, temperature=0,
+               response_mime_type="application/json", max_output_tokens=8000)
+    if thinking:
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_level=thinking)
+    resp = await _get_gemini().aio.models.generate_content(
+        model=GEMINI_MODEL, contents=_user_msg(text), config=types.GenerateContentConfig(**cfg))
+    if not resp.text:
+        raise CompileError("empty reply")
+    return _finish(resp.text)
 
 
 def _extract_json(text: str) -> dict:
@@ -175,16 +218,12 @@ async def _call_claude(text: str, fast: bool) -> dict:
     resp = await client.messages.create(**kwargs)
     if resp.stop_reason == "refusal":
         raise CompileError("refusal")
-    reply = "".join(b.text for b in resp.content if b.type == "text")
-    rule = _extract_json(reply)
-    rule.setdefault("freeze", False)
-    if rule.get("decision") != "DECLINE":
-        rule["freeze"] = False
-    check_compiled(rule)
-    return rule
+    return _finish("".join(b.text for b in resp.content if b.type == "text"))
 
 
 async def _compile_uncached(text: str) -> dict:
+    if PROVIDER == "gemini":
+        return await _compile_gemini(text)
     import anthropic
     last = None
     fast = FAST
@@ -197,6 +236,22 @@ async def _compile_uncached(text: str) -> dict:
         except (CompileError, ValueError, json.JSONDecodeError) as e:
             last = e
         except anthropic.APIError as e:
+            last = e
+    raise CompileError(f"could not compile: {last!r}")
+
+
+async def _compile_gemini(text: str) -> dict:
+    from google.genai import errors
+    last = None
+    thinking = GEMINI_THINKING
+    for _ in range(2):
+        try:
+            return await _call_gemini(text, thinking)
+        except errors.ClientError as e:
+            last = e
+            if e.code == 400:
+                thinking = ""  # model may not accept thinking_level: retry without it
+        except (CompileError, ValueError, json.JSONDecodeError, errors.APIError) as e:
             last = e
     raise CompileError(f"could not compile: {last!r}")
 

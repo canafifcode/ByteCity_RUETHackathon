@@ -2,8 +2,11 @@
 
     python scripts/compile_check.py
 
-Needs ANTHROPIC_API_KEY (or a .env file). Each case is compiled cold (the
-cache is bypassed) and compared with the hand-compiled answer.
+Needs GEMINI_API_KEY (or ANTHROPIC_API_KEY) in the environment or .env.
+Each case is compiled cold (the cache is bypassed) and compared with the
+hand-compiled answer.
+
+    python scripts/compile_check.py --models   # list Gemini models the key can use
 """
 import asyncio
 import json
@@ -13,6 +16,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import compiler  # noqa: E402
+
+if "--models" in sys.argv:
+    from google import genai
+    for m in genai.Client(api_key=compiler._GEMINI_KEY).models.list():
+        if "gemini" in m.name:
+            print(m.name)
+    sys.exit(0)
+print(f"provider={compiler.PROVIDER} model="
+      f"{compiler.GEMINI_MODEL if compiler.PROVIDER == 'gemini' else compiler.MODEL}")
 
 CASES = [
     ("Hold it for the analysts as a social engineering scam, and keep checking the rest, when the customer is elderly and the memo contains any of these, ignoring case: \"gift\", \"prize\", \"lottery\".",
