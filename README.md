@@ -5,7 +5,7 @@ The service receives every event of a simulated banking night on `POST /decide`.
 puts the events back in order, keeps each night's ledger, turns the risk desk's spoken
 English rules into exact rules, and answers each event with a decision.
 
-**Base URL:** `https://<your-service>.onrender.com`
+**Base URL:** `(https://night-watch-9lqk.onrender.com/)`
 **Endpoints:** `GET /health` returns `{"status":"ok"}`. `POST /decide` takes one event and returns one response.
 
 ## Tech stack
